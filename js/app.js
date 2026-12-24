@@ -1,15 +1,16 @@
 import { encode, decode } from './codec.js';
-import { S, save, collect, addInbox, markRead, unreadCount, bumpScore, markPlayed, resetAll } from './store.js';
+import { S, save, collect, addInbox, markRead, unreadCount, bumpScore, markPlayed, resetAll } from './store.js?v=18';
 import { ENERGY, TYPES, RESPONSES, CHARACTERS, SPICY_REVEAL, CAT_LINES, getChar, charView } from './data/characters.js';
-import { stickerHtml, uiIcon } from './data/stickers.js?v=17';
+import { stickerHtml, uiIcon } from './data/stickers.js?v=18';
 import { QUESTIONS, CATEGORIES } from './data/questions.js';
 import { WORDS, JOHARI_TITLES, PICK_COUNT } from './data/words.js';
 import { WHY_SINGLE, PROS, DISCLAIMERS, CARE_TIPS, CTA_PRESETS, ENDORSEMENTS, WINGMAN_PRO_COUNT, WINGMAN_WARN_COUNT } from './data/wingman.js';
 import { SLANG } from './data/slang.js';
-import { characterCardCanvas, johariCardCanvas, wingmanCardCanvas, saveCanvas } from './cards.js?v=17';
+import { characterCardCanvas, johariCardCanvas, wingmanCardCanvas, saveCanvas } from './cards.js?v=18';
 import { attachFoil, confetti, haptic } from './fx.js';
-import { syncMode, syncLabel, syncPillLabel, probeLocalSync, publishRoom, submitReply, fetchMyReplies, testSupabase } from './sync.js?v=17';
-import { convertHtml, tText } from './zh.js';
+import { syncMode, syncLabel, syncPillLabel, probeLocalSync, publishRoom, submitReply, fetchMyReplies, testSupabase } from './sync.js?v=18';
+import { captureUtm, track, submitLead } from './analytics.js?v=18';
+import { convertHtml, tText } from './zh.js?v=18';
 
 /* ───────── helpers ───────── */
 const $app = document.getElementById('app');
@@ -69,6 +70,12 @@ function bind(acts) {
   $app.onclick = (e) => {
     const el = e.target.closest('[data-act]');
     if (!el || !$app.contains(el)) return;
+    if (el.dataset.act === 'openLead') {
+      e.preventDefault();
+      haptic(10);
+      openLeadModal(el.dataset.src || 'home');
+      return;
+    }
     const fn = acts[el.dataset.act];
     if (fn) { e.preventDefault(); haptic(10); fn(el, e); }
   };
@@ -98,6 +105,146 @@ function modal(html, onMount) {
 }
 const closeModal = () => document.getElementById('modal')?.remove();
 
+const LEAD_TYPES = [
+  { id: 'wechat', label: '💬 微信', ph: '輸入你的微信號' },
+  { id: 'instagram', label: '📸 IG', ph: '例如：@your_ig' },
+  { id: 'xiaohongshu', label: '📕 小紅書', ph: '輸入小紅書號或暱稱' },
+  { id: 'phone', label: '📱 手機 / WA', ph: '輸入手機號碼或 WhatsApp' },
+  { id: 'email', label: '✉️ 電郵', ph: 'name@example.com' },
+];
+const LEAD_INTERESTS = [
+  '港漂搵搭子／交友',
+  '幫 FD 脫單／入脫單池',
+  '解鎖完整報告＋新題庫',
+  '港式潮語／線下聚會',
+  '商務／活動合作',
+];
+
+function leadBannerHTML(sourceModule = 'home', { title, sub, btn } = {}) {
+  if (S.leadSubmitted) {
+    return `
+      <div class="lead-card done">
+        <div class="lead-card-body">
+          <b>🎉 已加入「撐你」內測福利名單</b>
+          <small>有新玩法、線下局或隱藏報告會第一時間通知你</small>
+        </div>
+        <button class="chip-btn" data-act="openLead" data-src="${esc(sourceModule)}">更新資料</button>
+      </div>`;
+  }
+  const t = title || '🎁 加入「撐你」港式同頻社群／領完整報告';
+  const s = sub || '留低聯繫方式，搶先收新題庫、搵同城飯腳／脫單搭子！';
+  const b = btn || '立即留名 →';
+  return `
+    <div class="lead-card">
+      <div class="lead-card-body">
+        <b>${esc(t)}</b>
+        <small>${esc(s)}</small>
+      </div>
+      <button class="btn btn-primary lead-cta-btn" data-act="openLead" data-src="${esc(sourceModule)}">${esc(b)}</button>
+    </div>`;
+}
+
+function openLeadModal(sourceModule = 'home') {
+  track('lead_prompt_open', { module: sourceModule });
+  let ctype = isSimp() ? 'wechat' : 'wechat';
+  let interest = LEAD_INTERESTS[0];
+
+  const renderModal = () => {
+    const curType = LEAD_TYPES.find((x) => x.id === ctype) || LEAD_TYPES[0];
+    modal(`
+      <h3>🎁 加入「撐你」內測名單</h3>
+      <p class="muted">留低聯繫方式，搶先解鎖隱藏題庫、同頻交友／幫 FD 脫單精選推薦，以及線下活動通知。</p>
+      <div>
+        <small class="lead-label">1. 你最常用邊種聯繫方式？</small>
+        <div class="chips" style="margin-top:6px">
+          ${LEAD_TYPES.map((t) => `<button type="button" class="word ${ctype === t.id ? 'on' : ''}" data-lt="${t.id}">${t.label}</button>`).join('')}
+        </div>
+        <input id="ld-val" maxlength="120" placeholder="${esc(curType.ph)}" autocomplete="off">
+      </div>
+      <div>
+        <small class="lead-label">2. 你最想玩／收邊類福利？</small>
+        <div class="chips" style="margin-top:6px">
+          ${LEAD_INTERESTS.map((it) => `<button type="button" class="word ${interest === it ? 'on' : ''}" data-li="${esc(it)}">${esc(it)}</button>`).join('')}
+        </div>
+      </div>
+      <input id="ld-name" maxlength="12" value="${esc(S.me.name)}" placeholder="點稱呼你？（例如：阿晴）">
+      <input id="ld-note" maxlength="200" placeholder="備註／想搵咩類朋友或想睇咩新功能（可選）">
+      <button class="btn btn-primary btn-block" id="ld-ok">✨ 提交領取資格</button>
+      <p class="hint" style="margin:0">資料僅用於社群與活動通知，絕不公開展示。</p>
+      <button class="btn btn-ghost btn-block" data-close>遲啲先</button>`, (m) => {
+      const valEl = m.querySelector('#ld-val');
+      const nameEl = m.querySelector('#ld-name');
+      const noteEl = m.querySelector('#ld-note');
+      const okBtn = m.querySelector('#ld-ok');
+      setTimeout(() => valEl?.focus(), 60);
+
+      m.querySelectorAll('[data-lt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ctype = btn.dataset.lt;
+          const prevVal = valEl.value;
+          const prevNote = noteEl.value;
+          const prevName = nameEl.value;
+          renderModal();
+          const nm = document.getElementById('modal');
+          if (nm) {
+            nm.querySelector('#ld-val').value = prevVal;
+            nm.querySelector('#ld-note').value = prevNote;
+            nm.querySelector('#ld-name').value = prevName;
+          }
+        });
+      });
+      m.querySelectorAll('[data-li]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          interest = btn.dataset.li;
+          m.querySelectorAll('[data-li]').forEach((x) => x.classList.toggle('on', x === btn));
+        });
+      });
+
+      const doSubmit = async () => {
+        const contactValue = valEl.value.trim();
+        if (contactValue.length < 2) { toast('請填寫你的聯繫方式先'); valEl.focus(); return; }
+        const nm = cleanName(nameEl.value);
+        if (nm && nm !== S.me.name) { S.me.name = nm; save(); }
+        okBtn.disabled = true;
+        okBtn.textContent = tr('提交緊…');
+        try {
+          await submitLead({
+            contactType: ctype,
+            contactValue,
+            interest,
+            note: noteEl.value.trim(),
+            sourceModule,
+          });
+          closeModal();
+          confetti(32);
+          toast('🎉 已登記成功！有新福利會第一時間通知你');
+          route(false);
+        } catch (err) {
+          okBtn.disabled = false;
+          okBtn.textContent = tr('✨ 提交領取資格');
+          toast(err.message || '提交失敗，請稍後再試');
+        }
+      };
+      okBtn.addEventListener('click', doSubmit);
+      valEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSubmit(); });
+    });
+  };
+  renderModal();
+}
+
+function maybePromptLead(sourceModule) {
+  if (S.leadSubmitted) return;
+  try {
+    if (sessionStorage.getItem('chengni:lead_nudged')) return;
+    sessionStorage.setItem('chengni:lead_nudged', '1');
+  } catch { /* ignore */ }
+  setTimeout(() => {
+    if (!document.getElementById('modal') && !S.leadSubmitted && !location.hash.startsWith('#/admin')) {
+      openLeadModal(sourceModule);
+    }
+  }, 950);
+}
+
 function askName(cb, first = false) {
   modal(`
     <h3>${first ? '👋 嗨！叫你做咩名？' : '先話俾朋友知你係邊個'}</h3>
@@ -111,6 +258,7 @@ function askName(cb, first = false) {
       if (!v) { toast('寫個名先'); return; }
       S.me.name = v;
       save();
+      track('name_set', { module: 'home', meta: { first } });
       closeModal();
       cb?.();
     };
@@ -120,7 +268,8 @@ function askName(cb, first = false) {
 }
 const ensureName = (cb) => (S.me.name ? cb() : askName(cb));
 
-function shareSheet({ title = 'send 俾朋友', text, url, liveSynced = false, onPoster = null }) {
+function shareSheet({ title = 'send 俾朋友', text, url, liveSynced = false, onPoster = null, module = null }) {
+  track('share_open', { module });
   const full = `${tr(text)}\n${url}`;
   const mode = syncMode();
   const cn = isSimp();
@@ -130,9 +279,9 @@ function shareSheet({ title = 'send 俾朋友', text, url, liveSynced = false, o
       <button class="btn btn-wx" data-s="copyWx">💬 复制发给微信好友 / 群聊</button>
       ${onPoster ? '<button class="btn btn-primary" data-s="poster">⭕ 生成朋友圈带码海报（长按扫码玩）</button>' : ''}
       ${navigator.share ? '<button class="btn" data-s="native">📤 系统分享（微信 / 小红书…）</button>' : ''}
-      <a class="btn btn-ghost" href="https://wa.me/?text=${encodeURIComponent(full)}" target="_blank" rel="noopener">WhatsApp</a>`
+      <a class="btn btn-ghost" data-s="wa" href="https://wa.me/?text=${encodeURIComponent(full)}" target="_blank" rel="noopener">WhatsApp</a>`
     : `
-      <a class="btn btn-wa" href="https://wa.me/?text=${encodeURIComponent(full)}" target="_blank" rel="noopener">💬 WhatsApp</a>
+      <a class="btn btn-wa" data-s="wa" href="https://wa.me/?text=${encodeURIComponent(full)}" target="_blank" rel="noopener">💬 WhatsApp</a>
       ${onPoster ? '<button class="btn btn-primary" data-s="poster">⭕ 儲存帶 QR Code 海報（放 IG / 朋友圈）</button>' : ''}
       <button class="btn" data-s="copy">🔗 複製連結（貼去微信 / TG）</button>
       ${navigator.share ? '<button class="btn" data-s="native">📤 其他分享方式（IG／微信…）</button>' : ''}`;
@@ -150,7 +299,7 @@ function shareSheet({ title = 'send 俾朋友', text, url, liveSynced = false, o
     <details class="link-preview"><summary>睇條 link</summary><textarea readonly rows="3">${esc(url)}</textarea></details>
     ${isLocal() ? '<p class="warn">⚠️ 你而家用緊本機網址。按「扮朋友即刻試玩」開新分頁揀完答案，返嚟呢個分頁會自動彈出結果！</p>' : ''}
     <button class="btn btn-ghost btn-block" data-close>完成</button>`, (m) => {
-    const doCopy = async (okMsg) => {
+    const doCopy = async (okMsg, channel) => {
       try {
         await navigator.clipboard.writeText(full);
       } catch {
@@ -160,17 +309,22 @@ function shareSheet({ title = 'send 俾朋友', text, url, liveSynced = false, o
         ta.select();
         document.execCommand('copy');
       }
+      track('share_action', { module, meta: { channel } });
       toast(okMsg);
     };
+    m.querySelector('[data-s="wa"]')?.addEventListener('click', () => track('share_action', { module, meta: { channel: 'whatsapp' } }));
     m.querySelector('[data-s="native"]')?.addEventListener('click', async () => {
+      track('share_action', { module, meta: { channel: 'native' } });
       try { await navigator.share({ title: tr('撐你'), text: tr(text), url }); } catch { /* 用戶取消 */ }
     });
-    m.querySelector('[data-s="copy"]')?.addEventListener('click', () => doCopy('已複製 ✅ 貼去對話就得'));
-    m.querySelector('[data-s="copyWx"]')?.addEventListener('click', () => doCopy('已复制 ✅ 打开微信粘贴发给好友即可'));
+    m.querySelector('[data-s="copy"]')?.addEventListener('click', () => doCopy('已複製 ✅ 貼去對話就得', 'copy'));
+    m.querySelector('[data-s="copyWx"]')?.addEventListener('click', () => doCopy('已复制 ✅ 打开微信粘贴发给好友即可', 'wechat_copy'));
     m.querySelector('[data-s="poster"]')?.addEventListener('click', async () => {
       closeModal();
       await onPoster?.(url);
+      track('poster_save', { module });
       toast(cn ? '海报已保存 ✅ 直接发微信朋友圈，好友长按扫码来猜！' : '海報已儲存 ✅ 直接放 IG Story / 朋友圈，朋友長按掃碼即玩！');
+      maybePromptLead(module || 'home');
     });
   });
 }
@@ -321,7 +475,8 @@ function home() {
       ${uiIcon('slang', 'tile-badge tile-badge-lg')}
       <span><b>港漂學香港話・24 個連登潮語 <span class="hot-pill" style="background:#1B1B1F;color:#FFD23F">🔊 真人粵語</span></b><small>氹／Kam／Firm／射波／蛇王／摺埋… 邊玩邊學真・香港廣東話！</small></span>
     </a>
-    <p class="foot">資料只存喺你部手機 · 冇排名 · 冇斷 streak 懲罰 · v1.0<br><a href="#/me">⚙️ 設定（語氣／繁簡／即時同步）</a></p>`, { back: false });
+    ${leadBannerHTML('home')}
+    <p class="foot">冇排名 · 冇斷 streak 懲罰 · 免費雲端即時同步 · v1.1<br><a href="#/me">⚙️ 設定（語氣／繁簡／後台）</a></p>`, { back: false });
   bind({
     toggleSpicy: () => {
       S.cfg.spicy = !S.cfg.spicy;
@@ -365,11 +520,13 @@ function battery() {
           <button class="btn btn-block" data-act="img">🖼️ 儲存原創角色卡（放 IG Story）</button>
           <button class="btn btn-ghost btn-block" data-act="edit">重新揀／改線索</button>
         </div>
+        ${leadBannerHTML('battery', { title: `🎁 想要「${ch.displayName}」深度解析＋搵同頻搭子？`, sub: '留低聯繫方式，加入撐你同頻社群＋領新題庫！' })}
         <p class="hint">朋友會見到你嘅電量${sel.clue ? '同呢句線索' : ''}，要估你係咩派，再揀點陪你。<br>偏好只限今日，聽日重新揀。</p>`);
       bind({
         share: () => ensureName(async () => {
           const p = { v: 1, t: 'b', r: S.today.id, n: S.me.name, e: sel.energy, k: sel.type, h: sel.clue || '', d: today() };
           const liveSynced = await publishRoom(p);
+          track('room_create', { module: 'battery', meta: { roomId: p.r, energy: sel.energy, type: sel.type, charId: ch.id } });
           const en = ENERGY_BY[sel.energy];
           const u = linkFor(p);
           shareSheet({
@@ -377,6 +534,7 @@ function battery() {
             text: `我今日${en.label}${en.emoji}${sel.clue ? `（${sel.clue}）` : ''}，你估我今日想點被陪？撳入嚟估 👇`,
             url: u,
             liveSynced,
+            module: 'battery',
             onPoster: async (shareUrl) => {
               const cvs = await characterCardCanvas(ch, TYPE_BY[ch.type], ENERGY_BY[ch.energy], S.me.name, isSimp(), shareUrl);
               await saveCanvas(cvs, `chengni-${ch.id}.png`);
@@ -387,6 +545,8 @@ function battery() {
           const p = { v: 1, t: 'b', r: S.today.id, n: S.me.name, e: sel.energy, k: sel.type, h: sel.clue || '', d: today() };
           const cvs = await characterCardCanvas(ch, TYPE_BY[ch.type], ENERGY_BY[ch.energy], S.me.name, isSimp(), linkFor(p));
           await saveCanvas(cvs, `chengni-${ch.id}.png`);
+          track('poster_save', { module: 'battery', meta: { charId: ch.id } });
+          maybePromptLead('battery');
         }),
         edit: () => { editing = true; draw(); },
       });
@@ -424,6 +584,7 @@ function battery() {
         save();
         const ch = charView(getChar(sel.type, sel.energy), isSpicy());
         const isNew = collect(ch.id);
+        track('game_complete', { module: 'battery', meta: { charId: ch.id, charName: ch.displayName, energy: sel.energy, type: sel.type } });
         editing = false;
         draw();
         window.scrollTo(0, 0);
@@ -439,6 +600,7 @@ function viewB(p) {
   const en = ENERGY_BY[p.e];
   const ty = TYPE_BY[p.k];
   if (!en || !ty) return broken();
+  track('friend_open', { module: 'battery', meta: { roomId: p.r, host: p.n } });
   const ch = charView(getChar(p.k, p.e), isSpicy());
   let guess = null;
   let resp = null;
@@ -472,9 +634,10 @@ function viewB(p) {
       page('⚡ 已送達', `
         <div class="reveal ok">⚡ 已自動傳返俾 ${esc(p.n)}！<small>佢部機（或分頁）會即刻彈出你嘅回覆，唔使手動傳返 link。</small></div>
         <button class="btn btn-block" data-act="alsoShare">💬 亦可以順手 WhatsApp 提佢</button>
-        <a class="btn btn-primary btn-block" href="#/battery">我都要抽今日角色 →</a>`);
+        <a class="btn btn-primary btn-block" href="#/battery">我都要抽今日角色 →</a>
+        ${leadBannerHTML('battery')}`);
       bind({
-        alsoShare: () => shareSheet({ title: `再提吓 ${p.n}`, text: `${RESP_BY[resp].emoji} 我估咗你今日係咩派，撳入嚟睇我點覆你：`, url: linkFor(syncedReply) }),
+        alsoShare: () => shareSheet({ title: `再提吓 ${p.n}`, text: `${RESP_BY[resp].emoji} 我估咗你今日係咩派，撳入嚟睇我點覆你：`, url: linkFor(syncedReply), module: 'battery' }),
       });
       return;
     }
@@ -498,12 +661,14 @@ function viewB(p) {
         const m = document.getElementById('msg').value.trim().slice(0, 80);
         const rp = { v: 1, t: 'br', r: uid(), ref: p.r, from: S.me.name, to: p.n, g: guess, k: p.k, e: p.e, resp, m, d: p.d };
         const pushed = await submitReply(p.r, rp);
+        track('friend_reply', { module: 'battery', meta: { roomId: p.r, hit: ok, resp } });
         if (pushed) {
           syncedReply = rp;
           confetti(28);
           draw();
+          maybePromptLead('battery');
         } else {
-          shareSheet({ title: `send 返俾 ${p.n}`, text: `${RESP_BY[resp].emoji} 我估咗你今日想點被陪，撳入嚟睇我點回應你：`, url: linkFor(rp) });
+          shareSheet({ title: `send 返俾 ${p.n}`, text: `${RESP_BY[resp].emoji} 我估咗你今日想點被陪，撳入嚟睇我點回應你：`, url: linkFor(rp), module: 'battery' });
         }
       }),
     });
@@ -585,7 +750,9 @@ function guess(args = []) {
       share: () => ensureName(async () => {
         const p = { v: 1, t: 'g', r: uid(), n: S.me.name, q: q.id, a: ans };
         const liveSynced = await publishRoom(p);
-        shareSheet({ title: '叫朋友估', text: `🤔 「${q.q}」我揀咗一個答案，你估我揀咩？`, url: linkFor(p), liveSynced });
+        track('game_complete', { module: 'guess', meta: { qid: q.id, cat: q.c } });
+        track('room_create', { module: 'guess', meta: { roomId: p.r, qid: q.id, cat: q.c } });
+        shareSheet({ title: '叫朋友估', text: `🤔 「${q.q}」我揀咗一個答案，你估我揀咩？`, url: linkFor(p), liveSynced, module: 'guess' });
       }),
     });
   };
@@ -628,6 +795,7 @@ function answerList(q, { act, mark = {}, sel = null }) {
 function viewG(p) {
   const q = Q_BY[p.q];
   if (!q || !validIdx(p.a, 4)) return broken();
+  track('friend_open', { module: 'guess', meta: { roomId: p.r, qid: q.id, host: p.n } });
   let g = null;
   let b = null;
   let syncedReply = null;
@@ -655,9 +823,10 @@ function viewG(p) {
       page('⚡ 已送達', `
         <div class="reveal ok">⚡ 已自動傳返俾 ${esc(p.n)}！<small>佢嗰邊會即刻收到，輪到佢估你揀咩！</small></div>
         <button class="btn btn-block" data-act="alsoShare">💬 亦可以順手 WhatsApp 提佢</button>
-        <a class="btn btn-primary btn-block" href="#/guess">我都想出一題 →</a>`);
+        <a class="btn btn-primary btn-block" href="#/guess">我都想出一題 →</a>
+        ${leadBannerHTML('guess')}`);
       bind({
-        alsoShare: () => shareSheet({ title: `提吓 ${p.n}`, text: `${ok ? '🎯 我估中你！' : '🙈 我估錯咗…'} 到你估我揀咩：`, url: linkFor(syncedReply) }),
+        alsoShare: () => shareSheet({ title: `提吓 ${p.n}`, text: `${ok ? '🎯 我估中你！' : '🙈 我估錯咗…'} 到你估我揀咩：`, url: linkFor(syncedReply), module: 'guess' }),
       });
       return;
     }
@@ -682,12 +851,14 @@ function viewG(p) {
       send: () => ensureName(async () => {
         const rp = { v: 1, t: 'gr', r: uid(), ref: p.r, from: S.me.name, to: p.n, q: q.id, a: p.a, g, b };
         const pushed = await submitReply(p.r, rp);
+        track('friend_reply', { module: 'guess', meta: { roomId: p.r, qid: q.id, hit: ok } });
         if (pushed) {
           syncedReply = rp;
           confetti(28);
           draw();
+          maybePromptLead('guess');
         } else {
-          shareSheet({ title: `send 返俾 ${p.n}`, text: `${ok ? '🎯 我估中你！' : '🙈 我估錯咗…'} 而家到你估我揀咩：`, url: linkFor(rp) });
+          shareSheet({ title: `send 返俾 ${p.n}`, text: `${ok ? '🎯 我估中你！' : '🙈 我估錯咗…'} 而家到你估我揀咩：`, url: linkFor(rp), module: 'guess' });
         }
       }),
     });
@@ -736,7 +907,7 @@ function viewGR(p) {
       tell: () => ensureName(() => {
         const m = `「${q.q}」我估你揀「${q.o[mine]}」，${ok2 ? '估中咗 😎' : `原來你揀「${q.o[p.b]}」🙈`} 今題默契 ${(ok1 ? 1 : 0) + (ok2 ? 1 : 0)}/2`;
         const np = { v: 1, t: 'n', r: uid(), from: S.me.name, to: p.from, m };
-        shareSheet({ title: `send 俾 ${p.from}`, text: `🤔 你估我揀・結果出咗：`, url: linkFor(np) });
+        shareSheet({ title: `send 俾 ${p.from}`, text: `🤔 你估我揀・結果出咗：`, url: linkFor(np), module: 'guess' });
       }),
     });
   };
@@ -758,7 +929,8 @@ function shareJohari(id) {
   ensureName(async () => {
     const p = { v: 1, t: 'j', r: id, n: S.me.name };
     const liveSynced = await publishRoom(p);
-    shareSheet({ title: '請朋友幫你揀', text: `🪞 幫我揀 ${PICK_COUNT} 個最似我嘅詞！我想知自己喺你眼中係點嘅人：`, url: linkFor(p), liveSynced });
+    track('room_create', { module: 'johari', meta: { roomId: id } });
+    shareSheet({ title: '請朋友幫你揀', text: `🪞 幫我揀 ${PICK_COUNT} 個最似我嘅詞！我想知自己喺你眼中係點嘅人：`, url: linkFor(p), liveSynced, module: 'johari' });
   });
 }
 
@@ -795,6 +967,7 @@ function johari(args = []) {
         const id = uid();
         S.johari[id] = { id, self: [...picks], friends: {}, created: Date.now() };
         save();
+        track('game_complete', { module: 'johari', meta: { roomId: id, words: picks.map((i) => WORDS[i]?.w).filter(Boolean) } });
         sessionStorage.setItem('autoshare', id);
         location.hash = `#/johari/${id}`;
       }),
@@ -839,7 +1012,8 @@ function johariResult(id) {
         <p class="muted">${syncMode() !== 'link' ? '⚡ 即時同步已開：朋友揀完，呢個畫面會自動彈出結果！' : 'send 俾 3 至 5 個朋友，佢哋揀完 send 返條 link 俾你，你先睇到結果。'}</p>
       </div>
       <div class="card"><p class="sub">你揀咗</p>${chips(g.self.filter((i) => WORDS[i]), false)}</div>
-      <button class="btn btn-primary btn-block" data-act="share">🪞 send 俾朋友揀</button>`);
+      <button class="btn btn-primary btn-block" data-act="share">🪞 send 俾朋友揀</button>
+      ${leadBannerHTML('johari')}`);
     bind({ share: () => shareJohari(id) });
   } else {
     const ty = TYPE_BY[domK];
@@ -856,18 +1030,23 @@ function johariResult(id) {
         <button class="btn btn-primary btn-block" data-act="img">🖼️ 儲存結果卡（放 IG Story）</button>
         <button class="btn btn-block" data-act="share">🪞 邀請更多朋友</button>
       </div>
+      ${leadBannerHTML('johari', { title: '🎁 想領取深度「人設反差」分析？', sub: '留低聯繫方式，加入撐你同頻社群＋搶先體驗新版本！' })}
       <div class="card"><p class="sub">邊個揀咗</p><p class="muted">${fr.map(([name]) => esc(name)).join('、')}</p></div>`);
     bind({
       share: () => shareJohari(id),
-      img: () => ensureName(() => saveCanvas(johariCardCanvas({
-        who: S.me.name, n, title: JOHARI_TITLES[domK], typeLabel: ty.label,
-        quads: [
-          { title: '✅ 公開區', sub: '你知，朋友都見到', color: '#C9F2DE', words: pub.map((w) => WORDS[w].w) },
-          { title: '👀 盲區', sub: '朋友見到，你冇揀', color: '#FFE7A8', words: blind.map((w) => WORDS[w].w) },
-          { title: '🤫 隱藏區', sub: '你覺得，朋友未見到', color: '#E3DBFF', words: hidden.map((w) => WORDS[w].w) },
-          { title: '❓ 未知區', sub: '等更多朋友嚟發掘', color: '#FFFFFF', words: [n < 5 ? `再多 ${5 - n} 個朋友` : '已經好準'] },
-        ],
-      }, isSimp(), linkFor({ v: 1, t: 'j', r: id, n: S.me.name })), 'chengni-johari.png')),
+      img: () => ensureName(async () => {
+        await saveCanvas(johariCardCanvas({
+          who: S.me.name, n, title: JOHARI_TITLES[domK], typeLabel: ty.label,
+          quads: [
+            { title: '✅ 公開區', sub: '你知，朋友都見到', color: '#C9F2DE', words: pub.map((w) => WORDS[w].w) },
+            { title: '👀 盲區', sub: '朋友見到，你冇揀', color: '#FFE7A8', words: blind.map((w) => WORDS[w].w) },
+            { title: '🤫 隱藏區', sub: '你覺得，朋友未見到', color: '#E3DBFF', words: hidden.map((w) => WORDS[w].w) },
+            { title: '❓ 未知區', sub: '等更多朋友嚟發掘', color: '#FFFFFF', words: [n < 5 ? `再多 ${5 - n} 個朋友` : '已經好準'] },
+          ],
+        }, isSimp(), linkFor({ v: 1, t: 'j', r: id, n: S.me.name })), 'chengni-johari.png');
+        track('poster_save', { module: 'johari' });
+        maybePromptLead('johari');
+      }),
     });
   }
   if (sessionStorage.getItem('autoshare') === id) {
@@ -878,6 +1057,7 @@ function johariResult(id) {
 
 /* friend opens: 幫朋友揀詞 */
 function viewJ(p) {
+  track('friend_open', { module: 'johari', meta: { roomId: p.r, host: p.n } });
   const picks = [];
   let sent = false;
   let pushedLive = false;
@@ -888,9 +1068,10 @@ function viewJ(p) {
         <div class="reveal ok">${pushedLive ? `⚡ 已自動送俾 ${esc(p.n)}！` : `記得 send 返條 link 俾 ${esc(p.n)}`}
           <small>${pushedLive ? '佢嗰邊嘅人設盲區已經即刻更新咗，唔使再傳 link。' : '佢唔會知你每個詞係點揀，只會見到總結。'}</small></div>
         ${!pushedLive ? '<button class="btn btn-block" data-act="again">再開 send 選單</button>' : ''}
-        <a class="btn btn-primary btn-block" href="#/johari">🪞 我都想知朋友點睇我</a>`);
+        <a class="btn btn-primary btn-block" href="#/johari">🪞 我都想知朋友點睇我</a>
+        ${leadBannerHTML('johari')}`);
       bind({
-        again: () => lastRp && shareSheet({ title: `send 返俾 ${p.n}`, text: `🪞 我幫你揀好咗 ${PICK_COUNT} 個詞，撳入嚟睇你嘅人設盲區：`, url: linkFor(lastRp) }),
+        again: () => lastRp && shareSheet({ title: `send 返俾 ${p.n}`, text: `🪞 我幫你揀好咗 ${PICK_COUNT} 個詞，撳入嚟睇你嘅人設盲區：`, url: linkFor(lastRp), module: 'johari' }),
       });
       return;
     }
@@ -905,13 +1086,15 @@ function viewJ(p) {
         const rp = { v: 1, t: 'jr', r: uid(), ref: p.r, from: S.me.name, to: p.n, w: [...picks] };
         lastRp = rp;
         pushedLive = await submitReply(p.r, rp);
+        track('friend_reply', { module: 'johari', meta: { roomId: p.r } });
         sent = true;
         if (pushedLive) {
           confetti(28);
           draw();
+          maybePromptLead('johari');
         } else {
           draw();
-          shareSheet({ title: `send 返俾 ${p.n}`, text: `🪞 我幫你揀好咗 ${PICK_COUNT} 個詞，撳入嚟睇你嘅人設盲區：`, url: linkFor(rp) });
+          shareSheet({ title: `send 返俾 ${p.n}`, text: `🪞 我幫你揀好咗 ${PICK_COUNT} 個詞，撳入嚟睇你嘅人設盲區：`, url: linkFor(rp), module: 'johari' });
         }
       }),
     });
@@ -1110,6 +1293,7 @@ function wingman(args = []) {
             created: Date.now(),
           };
           save();
+          track('game_complete', { module: 'wingman', meta: { roomId: id, target: form.target, charId: form.charId, why: form.why || WHY_SINGLE[0] } });
           confetti(44);
           location.hash = `#/wingman/${id}`;
         });
@@ -1136,15 +1320,19 @@ function wingmanResult(id) {
         <button class="btn btn-block" data-act="pickEndorse">🎲 加一條「神助攻推薦語」上張海報</button>
         <button class="btn btn-block" data-act="share">🗣️ 叫死黨團補刀加料／俾 ${esc(w.target)} 審批</button>
         <a class="btn btn-ghost btn-block" href="#/wingman">睇全部說明書</a>
-      </div>`);
+      </div>
+      ${leadBannerHTML('wingman', { title: `💘 想幫【${w.target}】登上精選脫單池／搵線下活動？`, sub: '留低聯繫方式，優先入「撐你」脫單社群同精選推薦！' })}`);
     bind({
       img: async () => {
         const cvs = await wingmanCardCanvas(w, isSimp(), baseUrl());
         await saveCanvas(cvs, `chengni-wingman-${w.id}.png`);
+        track('poster_save', { module: 'wingman', meta: { target: w.target } });
+        maybePromptLead('wingman');
       },
       copyThreads: async () => {
         const ends = (w.endorsements || []).map((e) => `🗣️ ${e.from}：「${e.note}」`).join('\n');
         const txt = tr(`🚨 實名出賣我個單身 FD【${w.target}】🚨\n\n點解仲單身：${w.why}\n\n✅ 死黨實測優點：\n${w.pros.map((p) => `・${p}`).join('\n')}\n\n⚠️ 免責聲明（領養前須知）：\n${w.warns.map((x) => `・${x}`).join('\n')}\n\n🥣 飼養須知：${w.care}${ends ? `\n\n${ends}` : ''}\n\n${w.cta} #撐你 #幫FD脫單`);
+        track('share_action', { module: 'wingman', meta: { channel: 'copy_threads' } });
         try { await navigator.clipboard.writeText(txt); toast('已複製招親文案 ✅ 直接貼上去！'); }
         catch { modal(`<h3>📋 複製招親文案</h3><textarea readonly rows="10">${esc(txt)}</textarea><button class="btn btn-block" data-close>完成</button>`); }
       },
@@ -1170,11 +1358,13 @@ function wingmanResult(id) {
       share: () => ensureName(async () => {
         const p = { v: 1, t: 'w', r: w.id, by: w.by, tg: w.target, ch: w.charId, why: w.why, pr: w.pros, wn: w.warns, cr: w.care, ct: w.cta };
         const liveSynced = await publishRoom(p);
+        track('room_create', { module: 'wingman', meta: { roomId: w.id, target: w.target } });
         shareSheet({
           title: `叫死黨一齊出賣 ${w.target}`,
           text: `🚨 我寫咗份【${w.target}】脫單說明書，快啲入嚟幫手補刀加料（或者審批）👇`,
           url: linkFor(p),
           liveSynced,
+          module: 'wingman',
           onPoster: async () => {
             const cvs = await wingmanCardCanvas(w, isSimp(), baseUrl());
             await saveCanvas(cvs, `chengni-wingman-${w.id}.png`);
@@ -1189,6 +1379,7 @@ function wingmanResult(id) {
 /* friend opens wingman poster to add witness endorsement */
 function viewW(p) {
   if (!p.tg || !Array.isArray(p.pr)) return broken();
+  track('friend_open', { module: 'wingman', meta: { roomId: p.r, target: p.tg, host: p.by } });
   const w = {
     id: p.r,
     target: cleanName(p.tg),
@@ -1216,7 +1407,8 @@ function viewW(p) {
     if (pushedLive) {
       page('⚡ 補刀成功', `
         <div class="reveal ok">⚡ 你嘅${role === 'target' ? '當事人反擊' : '推薦語'}已經自動貼上去【${esc(w.target)}】份說明書！<small>${esc(w.by)} 嗰邊會即刻收到，出海報會有你個名！</small></div>
-        <a class="btn btn-primary btn-block" href="#/wingman">🚨 我都要出賣我個 FD →</a>`);
+        <a class="btn btn-primary btn-block" href="#/wingman">🚨 我都要出賣我個 FD →</a>
+        ${leadBannerHTML('wingman')}`);
       bind({});
       return;
     }
@@ -1246,8 +1438,9 @@ function viewW(p) {
           const rp = { v: 1, t: 'wr', r: uid(), ref: p.r, from: sender, to: w.by, tg: w.target, m };
           lastRp = rp;
           const ok = await submitReply(p.r, rp);
-          if (ok) { pushedLive = true; confetti(28); draw(); }
-          else shareSheet({ title: `send 返俾 ${w.by}`, text: `🗣️ 我幫【${w.target}】補咗句${role === 'target' ? '當事人反擊' : '招親推薦語'}，撳入嚟貼上海報：`, url: linkFor(rp) });
+          track('friend_reply', { module: 'wingman', meta: { roomId: p.r, role, target: w.target } });
+          if (ok) { pushedLive = true; confetti(28); draw(); maybePromptLead('wingman'); }
+          else shareSheet({ title: `send 返俾 ${w.by}`, text: `🗣️ 我幫【${w.target}】補咗句${role === 'target' ? '當事人反擊' : '招親推薦語'}，撳入嚟貼上海報：`, url: linkFor(rp), module: 'wingman' });
         });
       },
     });
@@ -1330,16 +1523,20 @@ function slang() {
         <article class="slang-card">
           <div class="slang-top">
             <div><span class="slang-term">${esc(s.term)}</span> <span class="slang-jyut">${esc(s.jyut)}</span></div>
-            <button class="speak-btn" data-act="speak" data-src="audio/slang/${s.num}.mp3" data-txt="${esc(s.term)}。${esc(s.eg)}">🔊 聽發音</button>
+            <button class="speak-btn" data-act="speak" data-term="${esc(s.term)}" data-src="audio/slang/${s.num}.mp3" data-txt="${esc(s.term)}。${esc(s.eg)}">🔊 聽發音</button>
           </div>
           <div class="slang-cn">普通話：${esc(tr(s.cn))}</div>
           <div class="slang-eg">「${esc(s.eg)}」</div>
           <small class="muted">💡 ${esc(tr(s.note))}</small>
         </article>`).join('')}</div>
-      <button class="btn btn-primary btn-block" data-act="playSlang">${tr('🇭🇰 學完即刻玩「港漂潮語互猜題」→')}</button>`, { keepCantonese: true });
+      <button class="btn btn-primary btn-block" data-act="playSlang">${tr('🇭🇰 學完即刻玩「港漂潮語互猜題」→')}</button>
+      ${convertHtml(leadBannerHTML('slang', { title: '🇭🇰 想學更多港式粵語＋入港漂交流群？', sub: '留低聯繫方式，免費收最新潮語詞卡同港漂線下聚會通知！' }), isSimp())}`, { keepCantonese: true });
     bind({
       tag: (el) => { active = el.dataset.t; draw(); },
-      speak: (el) => speakCantonese(el.dataset.src, el.dataset.txt, el),
+      speak: (el) => {
+        track('slang_audio', { module: 'slang', meta: { term: el.dataset.term || '' } });
+        speakCantonese(el.dataset.src, el.dataset.txt, el);
+      },
       playSlang: () => {
         stopAudio();
         const qs = QUESTIONS.filter((x) => x.c === 'hkslang');
@@ -1418,7 +1615,7 @@ function inbox() {
   bind({});
 }
 
-/* ───────── 設定（語氣＋Supabase 第 2 期） ───────── */
+/* ───────── 設定（語氣＋Supabase＋管理後台入口） ───────── */
 function settings() {
   page('設定', `
     <div class="card">
@@ -1437,9 +1634,9 @@ function settings() {
 
     <div class="card">
       <p class="sub">⚡ 即時同步（Supabase 雲端）</p>
-      <p class="muted">目前狀態：<b>${syncLabel()}</b><br>填妥你嘅免費 Supabase 專案資料（並先喺 SQL Editor 執行 <code>supabase/schema.sql</code>），跨手機即可免手動傳返 link！留空會自動用本機／純連結模式。</p>
+      <p class="muted">目前狀態：<b>${syncLabel()}</b><br>系統已內置雲端即時同步。如需切換至你自己的 Supabase 專案，可於下方自訂 URL 與 Key。</p>
       <input id="sb-url" value="${esc(S.cfg.sbUrl)}" placeholder="https://xxxx.supabase.co">
-      <input id="sb-key" value="${esc(S.cfg.sbKey)}" placeholder="Supabase anon public key">
+      <input id="sb-key" value="${esc(S.cfg.sbKey)}" placeholder="Supabase publishable / anon key">
       <div class="row" style="margin-top:10px">
         <button class="btn btn-primary" data-act="saveSb">儲存</button>
         <button class="btn" data-act="testSb">測試連線</button>
@@ -1447,12 +1644,18 @@ function settings() {
     </div>
 
     <div class="card">
-      <p class="sub">私隱同加到主畫面</p>
-      <p class="muted">・冇帳號、冇廣告、人設詞庫只用正面或反差萌中性詞。<br>・iPhone：Safari 分享 → 加入主畫面；Android：Chrome 選單 → 安裝應用程式。</p>
+      <p class="sub">📊 營運與數據後台</p>
+      <p class="muted">查看獨立訪客（UV）、各玩法遊玩熱度、UTM 渠道轉化及已收集用戶留資名單（需管理員登入）。</p>
+      <a class="btn btn-block" style="margin-top:10px" href="#/admin">🔐 進入數據管理後台 →</a>
     </div>
 
-    <button class="btn btn-block" data-act="reset" style="background:#FFD9CF">清除所有資料</button>
-    <p class="foot">撐你 MVP v0.3 · 原創貼紙，與 MBTI 無關</p>`);
+    <div class="card">
+      <p class="sub">私隱同加到主畫面</p>
+      <p class="muted">・iPhone：Safari 分享 → 加入主畫面；Android：Chrome 選單 → 安裝應用程式。<br>・匿名遊玩統計僅用於改善體驗；主動提交的聯繫方式受資料庫權限保護。</p>
+    </div>
+
+    <button class="btn btn-block" data-act="reset" style="background:#FFD9CF">清除所有本機資料</button>
+    <p class="foot">撐你 MVP v1.1 · 原創貼紙，與 MBTI 無關</p>`);
 
   bind({
     mode: (el) => { S.cfg.spicy = el.dataset.v === '1'; save(); toast(S.cfg.spicy ? '🌶️ 港式串嘴 Mode' : '🍵 正常暖心 Mode'); settings(); },
@@ -1460,7 +1663,7 @@ function settings() {
     saveName: () => {
       const v = cleanName(document.getElementById('nm').value);
       if (!v) { toast('寫個名先'); return; }
-      S.me.name = v; save(); toast('已儲存 ✅');
+      S.me.name = v; save(); track('name_set', { module: 'me' }); toast('已儲存 ✅');
     },
     saveSb: () => {
       S.cfg.sbUrl = document.getElementById('sb-url').value.trim();
@@ -1471,14 +1674,25 @@ function settings() {
     testSb: async () => {
       const u = document.getElementById('sb-url').value.trim();
       const k = document.getElementById('sb-key').value.trim();
-      if (!u || !k) { toast('請先填 URL 同 Anon Key'); return; }
+      if (!u || !k) { toast('請先填 URL 同 Key'); return; }
       try {
         await testSupabase(u, k);
         toast('☁️ Supabase 連線成功！');
       } catch (e) { toast(`❌ ${e.message}`); }
     },
-    reset: () => { if (confirm('確定清除所有紀錄？清咗就冇得返轉頭。')) resetAll(); },
+    reset: () => { if (confirm('確定清除所有本機紀錄？清咗就冇得返轉頭。')) resetAll(); },
   });
+}
+
+/* ───────── 管理後台（懶載入 admin.js） ───────── */
+async function adminPage() {
+  $app.innerHTML = '<p class="boot">載入數據後台中…</p>';
+  try {
+    const mod = await import('./admin.js?v=18');
+    mod.renderAdmin($app, { toast });
+  } catch (err) {
+    $app.innerHTML = `<div class="card" style="margin-top:24px"><h3>載入後台失敗</h3><p class="muted">${esc(err?.message || err)}</p><a class="btn btn-block" href="#/" style="margin-top:12px">返回主頁</a></div>`;
+  }
 }
 
 /* ───────── router ───────── */
@@ -1498,18 +1712,28 @@ function payloadView(str) {
   try { h(p); } catch (e) { console.error(e); broken(); }
 }
 
-const routes = { '': home, battery, guess, johari, wingman, slang, dex, inbox, me: settings };
+const routes = { '': home, battery, guess, johari, wingman, slang, dex, inbox, me: settings, admin: adminPage };
 
 function route(scrollTop = true) {
   closeModal();
-  const h = location.hash.replace(/^#\/?/, '');
-  const [seg, ...rest] = h.split('/');
-  if (seg === 'p') payloadView(rest.join('/'));
-  else (routes[seg] || home)(rest);
+  captureUtm();
+  const [rawPath] = location.hash.replace(/^#\/?/, '').split('?');
+  const [seg, ...rest] = rawPath.split('/');
+  document.body.classList.toggle('is-admin', seg === 'admin');
+  if (seg === 'p') {
+    track('page_view', { module: 'payload' });
+    payloadView(rest.join('/'));
+  } else if (seg === 'admin') {
+    adminPage();
+  } else {
+    track('page_view', { module: seg || 'home' });
+    (routes[seg] || home)(rest);
+  }
   if (scrollTop) window.scrollTo(0, 0);
 }
 
 window.addEventListener('hashchange', () => route(true));
+captureUtm();
 probeLocalSync().then(() => {
   route(true);
   startSyncLoop();

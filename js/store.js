@@ -19,6 +19,8 @@ const DEFAULT = () => ({
   pickedQ: null,
   played: {},
   myRooms: [], // 已發佈嘅房間 id（用嚟自動拉取朋友即時回覆）
+  leadSubmitted: false,
+  leadInfo: null,
   cfg: {
     spicy: true, // 預設開啟 🌶️ 港式串嘴 Mode
     zh: defaultZh(), // 自動偵測簡繁體：zh-CN 預設简体，zh-HK/TW 預設繁體

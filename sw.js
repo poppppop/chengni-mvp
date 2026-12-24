@@ -1,10 +1,11 @@
 // 網絡優先、離線用快取。改版時加大 CACHE 版本號。
-const CACHE = 'chengni-v17';
+const CACHE = 'chengni-v18';
 const ASSETS = [
   './',
   './index.html',
   './css/style.css',
   './js/app.js',
+  './js/analytics.js',
   './js/codec.js',
   './js/store.js',
   './js/cards.js',
